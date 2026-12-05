@@ -1,4 +1,4 @@
-"""camoufox-turnstile — solve Cloudflare Turnstile in Camoufox via Peak.
+"""camoufox-turnstile: solve Cloudflare Turnstile in Camoufox via Peak.
 
 Read the sitekey, solve through the Peak API, inject the token, keep scraping.
 """
@@ -20,4 +20,4 @@ __all__ = [
     "PeakError",
 ]
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"

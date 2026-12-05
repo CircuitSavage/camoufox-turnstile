@@ -76,8 +76,77 @@ def test_raises_when_no_sitekey():
 def test_build_body_shape():
     body = peak.build_body("0xSITEKEY", "https://x.example/", "http://u:p@h:1")
     assert body == {
-        "task_type": "turnstiletask",
+        "task_type": "turnstiletask",  # proxy given
         "url": "https://x.example/",
         "sitekey": "0xSITEKEY",
         "proxy": "http://u:p@h:1",
     }
+
+
+def test_build_body_without_proxy_uses_proxyless_task():
+    body = peak.build_body("0xSITEKEY", "https://x.example/", None)
+    assert body == {
+        "task_type": "turnstiletaskproxyless",
+        "url": "https://x.example/",
+        "sitekey": "0xSITEKEY",
+    }
+
+
+def test_build_body_empty_proxy_string_counts_as_no_proxy():
+    body = peak.build_body("0xSITEKEY", "https://x.example/", "")
+    assert body["task_type"] == "turnstiletaskproxyless"
+    assert "proxy" not in body
+
+
+class IsolatedWorldPage:
+    """A page whose first evaluate cannot see the callback, like Camoufox."""
+
+    def __init__(self, main_world_eval, inline_script_allowed=True):
+        self.main_world_eval = main_world_eval
+        self.inline_script_allowed = inline_script_allowed
+        self.calls = []
+
+    async def evaluate(self, js, *args):
+        if js is solver._INJECT_TOKEN_JS:
+            self.calls.append("inject")
+            return {"fired": False, "name": "onTs"}
+        if js is solver._MAIN_WORLD_CALLBACK_JS:
+            self.calls.append("mw")
+            if not self.main_world_eval:
+                raise RuntimeError("Main world evaluation is disabled.")
+            assert args[0] == ["onTs", "TOKEN"]
+            return True
+        if js is solver._SCRIPT_TAG_CALLBACK_JS:
+            self.calls.append("script")
+            return self.inline_script_allowed
+        raise AssertionError("unexpected script")
+
+
+def test_inject_uses_main_world_eval_when_enabled():
+    page = IsolatedWorldPage(main_world_eval=True)
+    assert run(solver.inject_token(page, "TOKEN")) is True
+    assert page.calls == ["inject", "mw"]
+
+
+def test_inject_falls_back_to_script_tag():
+    page = IsolatedWorldPage(main_world_eval=False)
+    assert run(solver.inject_token(page, "TOKEN")) is True
+    assert page.calls == ["inject", "mw", "script"]
+
+
+def test_inject_reports_false_when_no_route_reaches_the_callback():
+    page = IsolatedWorldPage(main_world_eval=False, inline_script_allowed=False)
+    assert run(solver.inject_token(page, "TOKEN")) is False
+
+
+def test_inject_without_callback_attribute_makes_one_call():
+    class NoCallbackPage:
+        calls = 0
+
+        async def evaluate(self, js, *args):
+            self.calls += 1
+            return {"fired": False, "name": None}
+
+    page = NoCallbackPage()
+    assert run(solver.inject_token(page, "TOKEN")) is False
+    assert page.calls == 1

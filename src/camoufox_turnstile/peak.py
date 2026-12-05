@@ -15,6 +15,10 @@ import urllib.request
 SOLVE_URL = "https://api.peak.fo/solve"
 DEFAULT_TIMEOUT = 180.0
 
+# Turnstile through a proxy you supply, and Turnstile with no proxy.
+TASK_TURNSTILE = "turnstiletask"
+TASK_TURNSTILE_PROXYLESS = "turnstiletaskproxyless"
+
 
 class PeakError(RuntimeError):
     """Peak returned an error, or the request never got through."""
@@ -31,11 +35,20 @@ def resolve_api_key(api_key: str | None) -> str:
 
 
 def build_body(sitekey: str, url: str, proxy: str | None) -> dict:
-    """Assemble the /solve request body for a Turnstile task."""
-    body = {"task_type": "turnstiletask", "url": url, "sitekey": sitekey}
+    """Assemble the /solve request body for a Turnstile task.
+
+    Peak has two Turnstile tasks. ``turnstiletask`` requires a proxy and the
+    API answers 400 without one, so a call with no proxy goes out as
+    ``turnstiletaskproxyless``.
+    """
     if proxy:
-        body["proxy"] = proxy
-    return body
+        return {
+            "task_type": TASK_TURNSTILE,
+            "url": url,
+            "sitekey": sitekey,
+            "proxy": proxy,
+        }
+    return {"task_type": TASK_TURNSTILE_PROXYLESS, "url": url, "sitekey": sitekey}
 
 
 def request_token(
@@ -60,7 +73,7 @@ def request_token(
             "X-API-Key": key,
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "camoufox-turnstile/0.1.1 (+https://github.com/CircuitSavage/camoufox-turnstile)",
+            "User-Agent": "camoufox-turnstile/0.1.3 (+https://github.com/CircuitSavage/camoufox-turnstile)",
         },
     )
     try:

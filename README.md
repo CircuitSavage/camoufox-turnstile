@@ -29,6 +29,8 @@ python -m camoufox fetch   # one-time: pull the patched Firefox build
 
 Install from the repo, not from `pip install camoufox-turnstile`. That name on PyPI belongs to an unrelated project (a YOLO-based solver by Builker Labs) which also uses the `camoufox_turnstile` import name, so keep only one of the two installed.
 
+Use 0.1.3 or later. Earlier versions fail on every call made without a proxy, and they never fire the widget callback in Camoufox (see Troubleshooting).
+
 The package itself has no runtime dependencies. It drives the Camoufox page you already have. `camoufox` is the browser you run it against.
 
 ## Quickstart
@@ -77,7 +79,7 @@ Camoufox and Peak cover different failure modes. Use them together.
 
 ## What it does not do
 
-- **Not the full-page interstitial.** The Cloudflare "Just a moment" page that gates a whole domain and sets `cf_clearance` is a different challenge from an embedded Turnstile widget. This package handles the widget, the one that renders a `cf-turnstile` element and a `cf-turnstile-response` field. For the interstitial, Peak has a separate `cloudflare5stask`; see the [docs](https://peak.fo/docs/turnstile?utm_source=github&utm_medium=readme&utm_campaign=packages&utm_content=camoufox-turnstile).
+- **Not the full-page interstitial.** The Cloudflare "Just a moment" page that gates a whole domain and sets `cf_clearance` is a different challenge from an embedded Turnstile widget. This package handles the widget, the one that renders a `cf-turnstile` element and a `cf-turnstile-response` field. For the interstitial, Peak has a separate `cloudflare5stask`, which needs a proxy; see the [docs](https://peak.fo/docs/turnstile?utm_source=github&utm_medium=readme&utm_campaign=packages&utm_content=camoufox-turnstile).
 - **Not reCAPTCHA or hCaptcha.** Turnstile only.
 - **No magic on a banned IP.** If the target has already blocked your IP range, get a better egress first. A valid token on a burned network still gets refused.
 
@@ -89,7 +91,7 @@ Get a valid Turnstile token onto a Camoufox `page` and inject it. Returns the to
 
 - `page`: a Camoufox (Playwright async) `Page` on a Turnstile-gated URL.
 - `api_key`: Peak key (`pk_...`). Falls back to `PEAK_API_KEY`.
-- `proxy`: optional proxy handed to Peak, e.g. `http://user:pass@host:port`. Use the same egress as the browser.
+- `proxy`: optional proxy handed to Peak, e.g. `http://user:pass@host:port`. Use the same egress as the browser. With a proxy the call goes out as `turnstiletask`, without one as `turnstiletaskproxyless`. Both bill the same rate.
 - `sitekey`: skip the DOM read and use this sitekey.
 - `timeout`: seconds to wait on Peak.
 - `use_existing`: if `True` (default), return a token Camoufox already earned instead of paying for a solve.
@@ -104,7 +106,7 @@ Return the token in `cf-turnstile-response` if Camoufox already passed the widge
 
 ### `await inject_token(page, token)`
 
-Write `token` into the response field(s) and fire the widget's `data-callback`. Returns `True` if a callback was found and called.
+Write `token` into the response field(s) and fire the widget's `data-callback`. Returns `True` if a callback was found and called. Camoufox evaluates scripts in an isolated world, so the call reaches the page's own function through `mw:` (when you launched with `main_world_eval=True`) or through an inline `<script>` element.
 
 ### `request_token(sitekey, url, api_key=None, proxy=None, timeout=180.0)`
 
@@ -114,8 +116,9 @@ The raw, blocking Peak call, in case you want the token without a page. Returns 
 
 1. If `use_existing`, read `cf-turnstile-response`; a filled field means Camoufox already passed, so return that token and skip the solve.
 2. Read the sitekey from the widget, or scrape it from the Cloudflare iframe `src` when the widget rendered implicitly.
-3. Call Peak `POST https://api.peak.fo/solve` with `task_type: "turnstiletask"`, the `sitekey`, `url: page.url`, and your optional `proxy`, authenticated with `X-API-Key`. Peak returns `{"success": true, "data": {"token": "..."}}`.
-4. Inject the token into every `cf-turnstile-response` field (creating a hidden input if the widget hasn't rendered one) and invoke the widget's `data-callback`, so the host page's success handler runs.
+3. Call Peak `POST https://api.peak.fo/solve` with the `sitekey` and `url: page.url`, authenticated with `X-API-Key`. With a `proxy` the body carries `task_type: "turnstiletask"` and the proxy. Without one it carries `task_type: "turnstiletaskproxyless"`. Peak returns `{"success": true, "data": {"token": "..."}}`.
+4. Inject the token into every `cf-turnstile-response` field (creating a hidden input if the widget hasn't rendered one).
+5. Fire the widget's `data-callback` so the host page's success handler runs. Camoufox runs `page.evaluate` in an isolated world: the DOM is shared and the page's globals are not, so `window.onSuccess` does not exist there. The package tries Camoufox's `mw:` main-world prefix first, which needs `AsyncCamoufox(main_world_eval=True)`, then an inline `<script>` element, which needs no flag but loses to a Content-Security-Policy that forbids inline scripts.
 
 The solve call blocks, so the async path runs it in a worker thread and never stalls the browser's event loop.
 
@@ -123,10 +126,13 @@ The solve call blocks, so the async path runs it in a worker thread and never st
 
 The errors this package raises are strings you can grep for. Each one, and the three failures that show up after a solve, has a longer write-up on the Peak blog.
 
+- **`PeakError: Peak HTTP 400: {"success":false,"error":"Missing required fields: sitekey, url, proxy","error_code":"missing_fields"}`** Versions before 0.1.3 sent `turnstiletask` on every call. Peak requires a proxy for that task, so each call without `proxy=` failed, and that includes the quickstart. 0.1.3 sends `turnstiletaskproxyless` when you pass no proxy. Reinstall from the repo.
+- **The token is in the field and the page's callback never ran (before 0.1.3).** Camoufox evaluates scripts in an isolated world, and the old injection looked for the `data-callback` function there. `inject_token` returned `False` on every Camoufox page. 0.1.3 calls the function in the page's own world. We checked it on Camoufox with a real Peak solve: 773-character token, field filled, callback fired, 1.4 seconds.
+- **`inject_token` still returns `False` on a page with a strict Content-Security-Policy.** A policy that forbids inline scripts blocks the `<script>` route. Launch with `AsyncCamoufox(main_world_eval=True)` and the package uses the `mw:` route, which the policy does not touch.
 - **`PeakError: No Turnstile sitekey on the page. Has the widget rendered yet?`** `read_sitekey` looked for `.cf-turnstile[data-sitekey]`, any `[data-sitekey]`, and the `challenges.cloudflare.com` iframe, and found none. The widget had not rendered when you called `solve_turnstile`, or the site builds it from a script after load. Wait for the `.cf-turnstile` element or the iframe, then call it, or pass `sitekey=` by hand. [How to find a Cloudflare Turnstile sitekey](https://blog.peak.fo/how-to-find-a-cloudflare-turnstile-sitekey/) shows the DevTools route and the places sites hide it.
 - **`PeakError: No Peak API key.`** Neither `api_key=` nor `PEAK_API_KEY` was set. Keys start with `pk_`; the free one comes from the [dashboard](https://peak.fo/?utm_source=github&utm_medium=readme&utm_campaign=packages&utm_content=camoufox-turnstile).
 - **`PeakError: Peak HTTP 403`.** Versions before commit `e0b9bb7` sent the solve call without a `User-Agent`, and Cloudflare in front of `api.peak.fo` refused it. Reinstall from the repo and the header is set for you.
-- **`solve_turnstile` returned a token but the page never reacted.** `inject_token` fills every `cf-turnstile-response` field and calls the widget's `data-callback`. If the site wires its success handler some other way (a `turnstile.render` callback kept in a closure, a framework state hook), the hidden input holds the token and you submit the form yourself. [cf-turnstile-response is empty](https://blog.peak.fo/cf-turnstile-response-empty/) covers the ordering mistakes behind an empty field, and [the cf-turnstile-response token explained](https://blog.peak.fo/the-cf-turnstile-response-token-explained/) covers what the server does with the token once it arrives.
+- **`solve_turnstile` returned a token but the page never reacted (0.1.3 or later).** `inject_token` fills every `cf-turnstile-response` field and calls the widget's `data-callback`. If the site wires its success handler some other way (a `turnstile.render` callback kept in a closure, a framework state hook), the hidden input holds the token and you submit the form yourself. [cf-turnstile-response is empty](https://blog.peak.fo/cf-turnstile-response-empty/) covers the ordering mistakes behind an empty field, and [the cf-turnstile-response token explained](https://blog.peak.fo/the-cf-turnstile-response-token-explained/) covers what the server does with the token once it arrives.
 - **Camoufox passed the widget on its own, then the next request got a 403.** That is a different wall. A Turnstile token satisfies a widget on a form. A 403 interstitial wants a `cf_clearance` cookie from the 5-second challenge, which is Peak's `cloudflare5stask`, not this package. [Turnstile token vs cookie](https://blog.peak.fo/cloudflare-turnstile-token-vs-cookie/) tells the two apart, [Cloudflare Turnstile 403](https://blog.peak.fo/cloudflare-turnstile-403-scraper-fix/) walks through the fix, and [the Cloudflare 5-second challenge explained](https://blog.peak.fo/the-cloudflare-5-second-challenge-explained/) covers the interstitial itself.
 - **The widget shows an error code** such as 110200, 300030 or 600010. [Cloudflare Turnstile error codes](https://blog.peak.fo/cloudflare-turnstile-error-codes/) groups them by what failed, from a domain missing on the sitekey's allowlist to a challenge run that died inside the iframe.
 

@@ -61,14 +61,46 @@ _INJECT_TOKEN_JS = r"""(token) => {
   }
 
   let callbackFired = false;
+  let callbackName = null;
   const widget = document.querySelector('.cf-turnstile[data-callback], [data-callback]');
   if (widget) {
-    const cb = widget.getAttribute('data-callback');
-    if (cb && typeof window[cb] === 'function') {
-      try { window[cb](token); callbackFired = true; } catch (e) {}
+    callbackName = widget.getAttribute('data-callback') || null;
+    if (callbackName && typeof window[callbackName] === 'function') {
+      try { window[callbackName](token); callbackFired = true; } catch (e) {}
     }
   }
-  return callbackFired;
+  return { fired: callbackFired, name: callbackName };
+}"""
+
+# Camoufox runs page.evaluate in an isolated world: the DOM is shared, the
+# page's own globals are not, so the function named in data-callback is
+# invisible to the script above. These two reach the page's world instead.
+
+# Needs AsyncCamoufox(main_world_eval=True). Raises when that flag is off.
+_MAIN_WORLD_CALLBACK_JS = r"""mw:([name, token]) => {
+  if (typeof window[name] !== 'function') return false;
+  window[name](token);
+  return true;
+}"""
+
+# No launch flag needed: an inline <script> element runs in the page's world.
+# A Content-Security-Policy that forbids inline scripts blocks it, and the
+# marker attribute stays unset.
+_SCRIPT_TAG_CALLBACK_JS = r"""([name, token]) => {
+  const widget = document.querySelector('.cf-turnstile[data-callback], [data-callback]');
+  if (!widget) return false;
+  widget.removeAttribute('data-peak-callback');
+  const s = document.createElement('script');
+  s.textContent =
+    '(function(){var w=document.querySelector(".cf-turnstile[data-callback], [data-callback]");' +
+    'var f=window[' + JSON.stringify(name) + '];' +
+    'if(typeof f==="function"){try{f(' + JSON.stringify(token) + ');' +
+    'w.setAttribute("data-peak-callback","1");}catch(e){}}})();';
+  document.documentElement.appendChild(s);
+  s.remove();
+  const fired = widget.getAttribute('data-peak-callback') === '1';
+  widget.removeAttribute('data-peak-callback');
+  return fired;
 }"""
 
 
@@ -104,8 +136,28 @@ async def inject_token(page, token: str) -> bool:
     """Write ``token`` into the response field(s) and fire the widget callback.
 
     Returns True if a ``data-callback`` was found and invoked.
+
+    Camoufox evaluates scripts in an isolated world, where the page's
+    callback function does not exist. When the direct call finds no function,
+    this retries in the page's world: first through Camoufox's ``mw:`` prefix
+    (available when the browser was launched with ``main_world_eval=True``),
+    then through an inline ``<script>`` element.
     """
-    return bool(await page.evaluate(_INJECT_TOKEN_JS, token))
+    result = await page.evaluate(_INJECT_TOKEN_JS, token)
+    if not isinstance(result, dict):
+        return bool(result)
+    if result.get("fired"):
+        return True
+    name = result.get("name")
+    if not name:
+        return False
+    for script in (_MAIN_WORLD_CALLBACK_JS, _SCRIPT_TAG_CALLBACK_JS):
+        try:
+            if await page.evaluate(script, [name, token]) is True:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 async def solve_turnstile(
@@ -128,6 +180,7 @@ async def solve_turnstile(
         api_key: Peak key (``pk_...``). Falls back to ``PEAK_API_KEY``.
         proxy: Proxy to hand Peak, e.g. ``http://user:pass@host:port``. Use the
             same egress the browser uses so the token matches the session.
+            With no proxy the call uses Peak's proxyless Turnstile task.
         sitekey: Skip the DOM read and use this sitekey.
         timeout: Seconds to wait on Peak.
         use_existing: Return a token Camoufox already earned instead of solving.
