@@ -1,6 +1,6 @@
 """Launch Camoufox, hit a Turnstile-gated page, solve, and continue.
 
-    pip install camoufox[geoip] camoufox-turnstile
+    pip install "camoufox-turnstile @ git+https://github.com/CircuitSavage/camoufox-turnstile" "camoufox[geoip]"
     python -m camoufox fetch          # one-time: download the Firefox build
     export PEAK_API_KEY=pk_your_key   # Windows: set PEAK_API_KEY=pk_your_key
     python camoufox_example.py
@@ -11,7 +11,7 @@ import os
 
 from camoufox.async_api import AsyncCamoufox
 
-from camoufox_turnstile import solve_turnstile
+from camoufox_turnstile import solve_turnstile, watch_turnstile
 
 TARGET = "https://protected.example/login"
 
@@ -23,6 +23,8 @@ PROXY = None  # e.g. "http://user:pass@host:port"
 async def main() -> None:
     async with AsyncCamoufox(headless=True, humanize=True, proxy=PROXY) as browser:
         page = await browser.new_page()
+        # Before goto: records the callback of a widget drawn with turnstile.render().
+        await watch_turnstile(page)
         await page.goto(TARGET, wait_until="domcontentloaded")
 
         # Give the widget a moment to render, then let Camoufox try on its own.

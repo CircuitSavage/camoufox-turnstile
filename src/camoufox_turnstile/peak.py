@@ -73,7 +73,7 @@ def request_token(
             "X-API-Key": key,
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "camoufox-turnstile/0.1.3 (+https://github.com/CircuitSavage/camoufox-turnstile)",
+            "User-Agent": "camoufox-turnstile/0.1.4 (+https://github.com/CircuitSavage/camoufox-turnstile)",
         },
     )
     try:
